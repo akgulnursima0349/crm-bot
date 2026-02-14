@@ -1,0 +1,253 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                  String   @id @default(uuid())
+  email               String   @unique
+  name                String
+  avatar              String?
+  googleId            String?  @unique
+  googleAccessToken   String?  // Google OAuth access token for Calendar API
+  googleRefreshToken  String?  // Google OAuth refresh token
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  meetings      Meeting[]
+  toolSettings  UserToolSetting[]
+  apiKeys       UserApiKey[]
+  chatMessages  ChatMessage[]
+
+  @@map("users")
+}
+
+model UserToolSetting {
+  id        String   @id @default(uuid())
+  userId    String
+  toolId    String   // "calendar", "reports", "live-brief", "crm", "jira", "slack", "notion"
+  enabled   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, toolId])
+  @@map("user_tool_settings")
+}
+
+model UserApiKey {
+  id             String   @id @default(uuid())
+  userId         String
+  toolId         String   // "calendar", "crm", "jira", "slack", "notion"
+  encryptedKey   String
+  isValid        Boolean  @default(true)
+  metadata       Json?    // Additional config (e.g., Jira domain, project key)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, toolId])
+  @@map("user_api_keys")
+}
+
+model Meeting {
+  id              String        @id @default(uuid())
+  userId          String
+  meetUrl          String
+  title           String?
+  status          MeetingStatus @default(IDLE)
+  vexaBotId       String?       // Bot ID from Vexa API
+  vexaSessionId   String?       // Session ID from Vexa API
+  sector          String?
+  purpose         String?       // "sales", "onboarding", "technical", "support"
+  source          String        @default("manual") // "manual" or "calendar"
+  startedAt       DateTime?
+  endedAt         DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Enabled tools for this meeting (snapshot)
+  enabledTools    String[]      @default([])
+
+  // Relations
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transcript      Transcript?
+  report          Report?
+  liveBriefs      LiveBrief[]
+
+  @@map("meetings")
+}
+
+enum MeetingStatus {
+  IDLE
+  CONNECTING
+  ACTIVE
+  ENDED
+  FAILED
+}
+
+model Transcript {
+  id          String   @id @default(uuid())
+  meetingId   String   @unique
+  title       String
+  company     String?
+  duration    String?
+  fullText    String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  meeting     Meeting            @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  speakers    TranscriptSpeaker[]
+  report      Report?
+
+  @@map("transcripts")
+}
+
+model TranscriptSpeaker {
+  id            String @id @default(uuid())
+  transcriptId  String
+  name          String
+  content       String @db.Text
+  timestamp     String
+  orderIndex    Int    @default(0)
+
+  transcript Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+
+  @@map("transcript_speakers")
+}
+
+model Report {
+  id              String   @id @default(uuid())
+  meetingId       String   @unique
+  transcriptId    String   @unique
+  summary         String   @db.Text
+  salesScore      Int      @default(0)
+  riskAnalysis    String   @db.Text
+  sentiment       String   @default("Neutral") // "Positive", "Neutral", "Negative"
+  nextSteps       String[] @default([])
+
+  // Detailed analysis sections
+  generalAnalysis Json?    // { decisions: [], openItems: [] }
+  emotionAnalysis Json?    // { tone: "", hesitation: "", confidence: "", stress: "" }
+  riskDetails     Json?    // { salesRisk: "", objections: [], trustSignals: [] }
+  suggestions     Json?    // { closingActions: [], followUpSteps: [], communicationTips: [] }
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  meeting    Meeting    @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  transcript Transcript @relation(fields: [transcriptId], references: [id], onDelete: Cascade)
+
+  @@map("reports")
+}
+
+model LiveBrief {
+  id          String   @id @default(uuid())
+  meetingId   String
+  type        String   // "risk", "opportunity", "tip", "question"
+  severity    String   @default("medium") // "low", "medium", "high"
+  message     String   @db.Text
+  createdAt   DateTime @default(now())
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@map("live_briefs")
+}
+
+model CalendarEvent {
+  id          String   @id @default(uuid())
+  userId      String
+  externalId  String?  // Google Calendar event ID
+  title       String
+  description String?
+  date        String
+  time        String
+  attendees   String[] @default([])
+  meetUrl     String?
+  subscribed  Boolean  @default(false) // Whether Ashera bot should join
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("calendar_events")
+}
+
+model CRMContact {
+  id          String   @id @default(uuid())
+  userId      String
+  externalId  String?  // Salesforce/HubSpot contact ID
+  name        String
+  company     String
+  title       String?
+  dealSize    String?
+  email       String?
+  phone       String?
+  history     String[] @default([])
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("crm_contacts")
+}
+
+model ChatMessage {
+  id          String   @id @default(uuid())
+  userId      String
+  meetingId   String?  // Optional - if during a meeting
+  role        String   // "user" or "bot"
+  text        String   @db.Text
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("chat_messages")
+}
+
+model SlackWorkspace {
+  id              String   @id @default(uuid())
+  teamId          String   @unique  // Slack workspace ID
+  teamName        String
+  encryptedBotToken String  // Encrypted bot token
+  installedBy     String   // User ID who installed the bot
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  userMappings SlackUserMapping[]
+
+  @@map("slack_workspaces")
+}
+
+model SlackUserMapping {
+  id              String   @id @default(uuid())
+  workspaceId     String
+  slackUserId     String   // Slack user ID
+  slackEmail      String?  // Slack user email
+  ashearaUserId   String   // Ashera user ID
+  createdAt       DateTime @default(now())
+
+  workspace SlackWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, slackUserId])
+  @@map("slack_user_mappings")
+}
+
+model BotSession {
+  id          String   @id @default(uuid())
+  botId       String   // Bot ID from Vexa API
+  eventId     String   // Calendar event ID
+  userId      String
+  meetUrl     String
+  status      String   @default("pending") // "pending", "joining", "active", "completed", "error"
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("bot_sessions")
+}
